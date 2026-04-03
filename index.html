@@ -70,16 +70,7 @@
       position: absolute;
       width: 100%;
       top: 0;
-      transition: none;
-    }
-
-    .reel-strip.spinning {
-      animation: spin-reel var(--dur, 0.08s) linear infinite;
-    }
-
-    @keyframes spin-reel {
-      from { transform: translateY(0); }
-      to   { transform: translateY(calc(-130px * var(--count, 3))); }
+      will-change: transform;
     }
 
     .reel-item {
@@ -255,35 +246,29 @@
 </div>
 
 <script>
-  // ─── Images ───────────────────────────────────────────────────────
-  // Add or rename files here to match your exports
   const SYMBOLS = [
     { src: 'images/chief-1.png', label: 'Chief 1' },
     { src: 'images/chief-2.png', label: 'Chief 2' },
     { src: 'images/chief-3.png', label: 'Chief 3' },
   ];
 
-  // ─── State ────────────────────────────────────────────────────────
-  let wins  = 0;
-  let spins = 0;
+  const ITEM_H  = 130;
+  const N       = SYMBOLS.length;
+  const REPEATS = 20; // strip is long enough for many spins without overflow
+
+  let wins    = 0;
+  let spins   = 0;
   let spinning = false;
 
-  // Which symbol is currently showing on each reel (index into SYMBOLS)
-  const currentIndex = [0, 0, 0];
+  // Current translateY offset for each reel (always reset to finalSym*ITEM_H after each spin)
+  const reelOffsets = [0, 0, 0];
 
-  // ─── Build reel strips ────────────────────────────────────────────
-  // Each strip has enough repeated symbols for smooth scrolling
-  const REPEATS = 6; // how many full cycles in the strip
-
+  // ─── Build strips ─────────────────────────────────────────────────
   function buildStrips() {
     for (let r = 0; r < 3; r++) {
       const strip = document.getElementById(`strip${r}`);
-      strip.style.setProperty('--count', SYMBOLS.length);
-
-      // Fill strip with repeated symbols
-      const totalItems = SYMBOLS.length * REPEATS;
-      for (let i = 0; i < totalItems; i++) {
-        const sym = SYMBOLS[i % SYMBOLS.length];
+      for (let i = 0; i < N * REPEATS; i++) {
+        const sym  = SYMBOLS[i % N];
         const item = document.createElement('div');
         item.className = 'reel-item';
         const img = document.createElement('img');
@@ -292,25 +277,68 @@
         item.appendChild(img);
         strip.appendChild(item);
       }
-
-      // Show first symbol
-      showSymbol(r, 0, false);
+      setOffset(r, 0);
     }
   }
 
-  // Instantly snap reel r to show symbol at index symIdx
-  function showSymbol(r, symIdx, animate = true) {
-    const strip = document.getElementById(`strip${r}`);
-    // Place the desired symbol in the visible slot (top of the reel)
-    // by offsetting the strip so the correct item is at y=0
-    const ITEM_H = 130;
-    const offset = symIdx * ITEM_H;
-    strip.style.transition = animate ? 'top 0.25s cubic-bezier(0.25, 1, 0.5, 1)' : 'none';
-    strip.style.top = `-${offset}px`;
-    currentIndex[r] = symIdx;
+  function setOffset(r, offset) {
+    document.getElementById(`strip${r}`).style.transform = `translateY(-${offset}px)`;
+    reelOffsets[r] = offset;
   }
 
-  // ─── Spin ─────────────────────────────────────────────────────────
+  // ─── Easing ───────────────────────────────────────────────────────
+  // Slot-machine feel: instant start at full speed, long coast, soft landing
+  function slotEase(t) {
+    // 0→0.65: linear (full speed), 0.65→1: cubic ease-out (deceleration)
+    if (t < 0.65) return t * (0.8 / 0.65);
+    const t2 = (t - 0.65) / 0.35;
+    return 0.8 + 0.2 * (1 - Math.pow(1 - t2, 3));
+  }
+
+  // ─── Animate one reel ─────────────────────────────────────────────
+  function animateReel(r, finalSym, duration, onDone) {
+    const startOffset = reelOffsets[r]; // always a clean finalSym*ITEM_H value
+
+    // How many extra px needed to reach finalSym from current position
+    const currentSymInCycle = (startOffset / ITEM_H) % N;
+    let extra = finalSym - currentSymInCycle;
+    if (extra < 0) extra += N;
+    // Guarantee at least a few full loops so it looks like it's spinning
+    const fullLoops = 7 + r * 2;
+    const totalTravel = fullLoops * N * ITEM_H + extra * ITEM_H;
+    const endOffset   = startOffset + totalTravel;
+
+    // Safety: ensure we don't exceed strip length
+    const maxOffset = N * REPEATS * ITEM_H - ITEM_H;
+    if (endOffset > maxOffset) {
+      // Reset strip silently to top and recalculate (edge case)
+      setOffset(r, finalSym * ITEM_H);
+      onDone && onDone();
+      return;
+    }
+
+    let startTime = null;
+
+    function frame(ts) {
+      if (!startTime) startTime = ts;
+      const elapsed = ts - startTime;
+      const t = Math.min(elapsed / duration, 1);
+      const offset = startOffset + totalTravel * slotEase(t);
+      setOffset(r, offset);
+
+      if (t < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        // Snap to exact pixel so next spin starts clean
+        setOffset(r, finalSym * ITEM_H);
+        onDone && onDone();
+      }
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  // ─── Spin all reels ───────────────────────────────────────────────
   function spin() {
     if (spinning) return;
     spinning = true;
@@ -320,57 +348,20 @@
     document.getElementById('status').className = 'status';
     document.getElementById('status').textContent = '...';
 
-    // Pick random final symbols
-    const finals = [
-      Math.floor(Math.random() * SYMBOLS.length),
-      Math.floor(Math.random() * SYMBOLS.length),
-      Math.floor(Math.random() * SYMBOLS.length),
-    ];
+    const finals = Array.from({ length: 3 }, () => Math.floor(Math.random() * N));
 
-    // Animate each reel with a delay
-    const ITEM_H = 130;
-    const durations = [600, 900, 1200]; // ms each reel spins before stopping
+    let done = 0;
+    const durations = [1800, 2300, 2800]; // each reel stops later
 
-    for (let r = 0; r < 3; r++) {
-      const strip   = document.getElementById(`strip${r}`);
-      const finalSym = finals[r];
-      const delay    = r * 300;
-
-      setTimeout(() => {
-        // Fast scroll animation via CSS
-        strip.style.transition = 'none';
-        strip.style.top = `0px`;
-
-        // Fake rapid scrolling by quickly offsetting
-        let cycles = 0;
-        const totalCycles = 8 + r * 3;
-        const CYCLE_MS = 60;
-
-        function tick() {
-          cycles++;
-          const idx = cycles % SYMBOLS.length;
-          strip.style.transition = 'none';
-          strip.style.top = `-${idx * ITEM_H}px`;
-
-          if (cycles < totalCycles) {
-            setTimeout(tick, CYCLE_MS);
-          } else {
-            // Land on final symbol with a bounce
-            strip.style.transition = 'top 0.35s cubic-bezier(0.34, 1.56, 0.64, 1)';
-            strip.style.top = `-${finalSym * ITEM_H}px`;
-            currentIndex[r] = finalSym;
-
-            if (r === 2) {
-              // All reels done
-              setTimeout(() => checkResult(finals), 400);
-            }
-          }
-        }
-        tick();
-      }, delay);
-    }
+    finals.forEach((finalSym, r) => {
+      animateReel(r, finalSym, durations[r], () => {
+        done++;
+        if (done === 3) checkResult(finals);
+      });
+    });
   }
 
+  // ─── Result ───────────────────────────────────────────────────────
   function checkResult(finals) {
     const isWin = finals[0] === finals[1] && finals[1] === finals[2];
 
@@ -378,7 +369,7 @@
       wins++;
       document.getElementById('wins').textContent = wins;
       document.getElementById('status').className = 'status win';
-      document.getElementById('status').textContent = `🎉 ${SYMBOLS[finals[0]].label} WINS!`;
+      document.getElementById('status').textContent = `🎉 ${SYMBOLS[finals[0]].label} wins!`;
       flashWin();
       spawnConfetti();
     } else {
@@ -412,13 +403,11 @@
     }
   }
 
-  // Space bar / click
   document.getElementById('spinBtn').addEventListener('click', spin);
   document.addEventListener('keydown', e => {
     if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); spin(); }
   });
 
-  // Init
   buildStrips();
 </script>
 </body>
